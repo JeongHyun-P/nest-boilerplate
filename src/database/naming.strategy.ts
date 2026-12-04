@@ -50,12 +50,9 @@ export class CustomNamingStrategy extends DefaultNamingStrategy implements Namin
   }
 
   // 단수 → 복수 변환 (간단한 규칙)
+  // ⛔ "s 로 끝나면 이미 복수" 로 보는 조기 반환을 두지 않는다 — Class·Status·Address 가 단수인데 그대로 통과해
+  //    order_status 처럼 단수 테이블이 생긴다. 엔티티명은 항상 단수라는 규약이므로 무조건 복수화한다
   private toPlural(str: string): string {
-    // 이미 복수형인 경우 그대로 반환
-    if (str.endsWith('s') || str.endsWith('es')) {
-      return str;
-    }
-
     // 특수 케이스
     const irregulars: Record<string, string> = {
       child: 'children',

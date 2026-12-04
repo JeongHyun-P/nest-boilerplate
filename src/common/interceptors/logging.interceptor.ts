@@ -48,6 +48,25 @@ function maskSensitiveData(obj: unknown): unknown {
   return masked;
 }
 
+// 바이너리 응답 판별 — Buffer · StreamableFile · 스트림
+function isBinaryBody(body: unknown): boolean {
+  if (Buffer.isBuffer(body)) {
+    return true;
+  }
+  if (!body || typeof body !== 'object') {
+    return false;
+  }
+  const name = body.constructor?.name;
+  return name === 'StreamableFile' || name === 'ReadStream' || typeof (body as { pipe?: unknown }).pipe === 'function';
+}
+
+function binarySize(body: unknown): string {
+  if (Buffer.isBuffer(body)) {
+    return `${body.length} bytes`;
+  }
+  return 'stream';
+}
+
 // 요청/응답 로깅 인터셉터
 @Injectable()
 export class LoggingInterceptor implements NestInterceptor {
@@ -87,7 +106,11 @@ export class LoggingInterceptor implements NestInterceptor {
           const duration = Date.now() - startTime;
 
           // Response 헤더에 Request ID 추가
-          response.setHeader('x-request-id', requestId);
+          // ⛔ 파일 다운로드처럼 컨트롤러가 직접 응답을 보낸 뒤라면 헤더를 더 얹을 수 없다.
+          //    여기서 던지면 이미 정상 전송된 요청이 500 으로 기록되고 예외 필터까지 두 번 터진다
+          if (!response.headersSent) {
+            response.setHeader('x-request-id', requestId);
+          }
 
           this.logRequest({
             requestId,
@@ -154,7 +177,10 @@ export class LoggingInterceptor implements NestInterceptor {
       }
 
       // Response Body (개발 환경만)
-      if (responseBody !== undefined && responseBody !== null) {
+      if (isBinaryBody(responseBody)) {
+        // 엑셀·이미지 같은 바이너리는 크기만 남긴다 (JSON 으로 펼치면 로그가 터진다)
+        lines.push(`  └─ Response: (binary ${binarySize(responseBody)})`);
+      } else if (responseBody !== undefined && responseBody !== null) {
         const maskedResponse = maskSensitiveData(responseBody);
         const responseStr = JSON.stringify(maskedResponse);
         // 너무 긴 응답은 truncate

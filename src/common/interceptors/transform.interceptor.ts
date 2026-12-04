@@ -3,6 +3,7 @@ import {
   NestInterceptor,
   ExecutionContext,
   CallHandler,
+  StreamableFile,
 } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
@@ -27,6 +28,11 @@ export class TransformInterceptor<T>
 
     return next.handle().pipe(
       map((data) => {
+        // 파일 다운로드는 그대로 흘려보낸다 — { statusCode, message, data } 로 감싸면 파일이 깨진다
+        if (data instanceof StreamableFile || Buffer.isBuffer(data) || response.headersSent) {
+          return data as SuccessResponse<T>;
+        }
+
         // 모든 정상 응답의 HTTP status를 200으로 통일
         response.status(200);
         return {

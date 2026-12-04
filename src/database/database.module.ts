@@ -16,6 +16,11 @@ import { isDbLoggingEnabled } from '../common/utils/db-options.util';
         password: configService.get('database.password'),
         database: configService.get('database.database'),
         entities: [__dirname + '/../**/*.entity{.ts,.js}'],
+        migrations: [__dirname + '/migrations/*{.ts,.js}'],
+        /* 마이그레이션은 앱 기동 시 자동 실행하지 않는다.
+           배포 파이프라인에서 migration:run 을 명시적으로 돌린다 — 여러 인스턴스가 동시에 뜰 때
+           같은 마이그레이션이 경쟁적으로 실행되는 것을 막고, 실패 시 배포를 세우기 위함이다. */
+        migrationsRun: false,
         synchronize: configService.get('database.synchronize'),
         dropSchema: configService.get('database.dropSchema'),
         logging: isDbLoggingEnabled(
