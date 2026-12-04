@@ -1,0 +1,169 @@
+# 백엔드 배포: 이미지 빌드·push → 태스크 정의 등록 → DB 마이그레이션 → ECS 서비스 배포
+#
+# 전제: ECS Fargate + ECR + GitHub OIDC 배포 역할. 다른 방식으로 배포하는 프로젝트는 이 파일을 지운다.
+#
+# 사용법
+#   1. GitHub 저장소 → Settings → Secrets and variables → Actions → Variables 에 아래 값을 넣는다 (비밀 키는 필요 없다)
+#      AWS_ROLE_ARN · AWS_REGION · ECR_REPOSITORY_URL · ECS_CLUSTER · ECS_SERVICE · ECS_TASK_FAMILY · ECS_CONTAINER_NAME · ECS_LOG_GROUP
+#   2. 아래 `on:` 의 push 트리거 주석을 푼다 — 템플릿 상태에서는 수동 실행(workflow_dispatch)만 켜져 있다
+#
+# 인증: GitHub OIDC 로 배포 역할을 잠시 빌려 쓴다. 역할은 배포 브랜치(main)에서 실행될 때만 허용된다.
+# 같은 커밋으로 다시 실행하면 이미지 빌드를 건너뛰고 그 이미지로 다시 배포한다 (롤백에 사용).
+
+name: Deploy API
+
+on:
+  # push:
+  #   branches: [main]
+  workflow_dispatch:
+
+# 배포가 겹치지 않게 한 번에 하나씩 (진행 중인 배포는 취소하지 않고 기다린다)
+concurrency:
+  group: deploy-api
+  cancel-in-progress: false
+
+permissions:
+  id-token: write # OIDC 토큰 발급
+  contents: read
+
+env:
+  ECR_REPOSITORY_URL: ${{ vars.ECR_REPOSITORY_URL }}
+  ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+  ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+  ECS_TASK_FAMILY: ${{ vars.ECS_TASK_FAMILY }}
+  ECS_CONTAINER_NAME: ${{ vars.ECS_CONTAINER_NAME }}
+  ECS_LOG_GROUP: ${{ vars.ECS_LOG_GROUP }}
+  # 이미지 CPU 아키텍처. 태스크 정의의 CPU 아키텍처와 맞춘다 (ARM64 → linux/arm64, X86_64 → linux/amd64)
+  IMAGE_PLATFORM: linux/arm64
+  # 배포 전에 실행할 DB 마이그레이션 명령 (JSON 배열). 마이그레이션이 없는 프로젝트는 빈 문자열('')로 둔다
+  MIGRATION_COMMAND: '["node","node_modules/typeorm/cli.js","migration:run","-d","dist/database/typeorm.config.js"]'
+
+jobs:
+  deploy:
+    # ARM 이미지를 ARM 러너에서 직접 빌드한다.
+    # 조직 요금제에서 ARM 러너를 쓸 수 없으면 ubuntu-latest 로 바꾸고 아래 "QEMU" 단계의 주석을 푼다 (빌드가 느려진다)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+
+    steps:
+      - name: 코드 받기
+        uses: actions/checkout@v4
+
+      - name: AWS 인증 (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: ECR 로그인
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # - name: QEMU (x64 러너에서 ARM 이미지를 빌드할 때만)
+      #   uses: docker/setup-qemu-action@v3
+
+      - name: Docker Buildx 준비
+        uses: docker/setup-buildx-action@v3
+
+      - name: 이미지 빌드·push
+        id: image
+        run: |
+          TAG="$(echo "$GITHUB_SHA" | cut -c1-7)"
+          IMAGE="$ECR_REPOSITORY_URL:$TAG"
+          REPO_NAME="${ECR_REPOSITORY_URL#*/}"
+
+          # 저장소가 태그 덮어쓰기 금지라서, 같은 커밋 이미지가 이미 있으면 빌드를 건너뛴다
+          if aws ecr describe-images --repository-name "$REPO_NAME" --image-ids imageTag="$TAG" > /dev/null 2>&1; then
+            echo "이미 있는 이미지를 사용한다: $IMAGE"
+          else
+            # --provenance=false: 빌드 증명 데이터가 태그 없는 항목으로 올라가 ECR 수명주기 정책과 섞이는 것을 막는다
+            docker buildx build --platform "$IMAGE_PLATFORM" --provenance=false --push -t "$IMAGE" .
+          fi
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: 태스크 정의 등록 (최신 리비전에서 이미지만 교체)
+        id: taskdef
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          # 인프라 쪽에서 관리하는 설정(CPU·메모리·환경변수·비밀값)은 그대로 두고 이미지만 바꾼다
+          aws ecs describe-task-definition --task-definition "$ECS_TASK_FAMILY" --query taskDefinition > current.json
+          jq --arg IMG "$IMAGE" --arg NAME "$ECS_CONTAINER_NAME" '
+            .containerDefinitions |= map(if .name == $NAME then .image = $IMG else . end)
+            | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities,
+                  .registeredAt, .registeredBy, .deregisteredAt)
+          ' current.json > new.json
+          TD_ARN=$(aws ecs register-task-definition --cli-input-json file://new.json \
+            --query taskDefinition.taskDefinitionArn --output text)
+          echo "등록한 태스크 정의: $TD_ARN"
+          echo "arn=$TD_ARN" >> "$GITHUB_OUTPUT"
+
+      - name: DB 마이그레이션 (일회성 태스크)
+        if: env.MIGRATION_COMMAND != ''
+        env:
+          TD_ARN: ${{ steps.taskdef.outputs.arn }}
+        run: |
+          # 서비스와 같은 네트워크(앱 서브넷·보안그룹)·환경변수·비밀값으로, 명령만 바꿔 한 번 실행한다
+          NET=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
+            --query 'services[0].networkConfiguration' --output json)
+          OVERRIDES=$(jq -nc --arg n "$ECS_CONTAINER_NAME" --argjson c "$MIGRATION_COMMAND" \
+            '{containerOverrides: [{name: $n, command: $c}]}')
+
+          TASK=$(aws ecs run-task --cluster "$ECS_CLUSTER" --launch-type FARGATE \
+            --task-definition "$TD_ARN" --network-configuration "$NET" --overrides "$OVERRIDES" \
+            --query 'tasks[0].taskArn' --output text)
+          echo "마이그레이션 태스크: $TASK"
+
+          aws ecs wait tasks-stopped --cluster "$ECS_CLUSTER" --tasks "$TASK"
+
+          EXIT=$(aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$TASK" \
+            --query 'tasks[0].containers[0].exitCode' --output text)
+          REASON=$(aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$TASK" \
+            --query 'tasks[0].stoppedReason' --output text)
+
+          # 태스크가 끝난 직후에는 로그가 CloudWatch 에 아직 안 들어왔을 수 있어서 몇 번 다시 읽는다
+          STREAM="$ECS_CONTAINER_NAME/$ECS_CONTAINER_NAME/${TASK##*/}"
+          LOGS=""
+          for _ in 1 2 3 4 5 6; do
+            LOGS=$(aws logs get-log-events --log-group-name "$ECS_LOG_GROUP" --log-stream-name "$STREAM" \
+              --start-from-head --query 'events[].message' --output text 2> /dev/null || true)
+            [ -n "$LOGS" ] && break
+            sleep 5
+          done
+          echo "----- 마이그레이션 로그 -----"
+          if [ -n "$LOGS" ]; then echo "$LOGS" | tr '\t' '\n'; else echo "(로그가 아직 없다. CloudWatch 로그 그룹 $ECS_LOG_GROUP 의 $STREAM 에서 확인)"; fi
+          echo "-----------------------------"
+
+          if [ "$EXIT" != "0" ]; then
+            echo "::error::마이그레이션 실패 (종료 코드 $EXIT, 사유: $REASON). 서비스는 배포하지 않았다."
+            exit 1
+          fi
+
+      - name: 서비스 배포
+        env:
+          TD_ARN: ${{ steps.taskdef.outputs.arn }}
+        run: |
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" \
+            --task-definition "$TD_ARN" > /dev/null
+
+          # 새 리비전의 배포 상태가 COMPLETED(성공) 또는 FAILED(자동 롤백)가 될 때까지 기다린다 (최대 약 15분)
+          # services-stable 대기만으로는 부족하다: 서비스가 안정돼도 상태가 잠시 IN_PROGRESS 로 남아 있고,
+          # 롤백된 경우에도 (이전 버전으로) 안정이 되기 때문이다.
+          STATE=""
+          for _ in $(seq 1 60); do
+            STATE=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
+              --query "services[0].deployments[?taskDefinition=='$TD_ARN'].rolloutState | [0]" --output text)
+            case "$STATE" in
+              COMPLETED)
+                echo "배포 완료: $TD_ARN"
+                exit 0
+                ;;
+              FAILED | None)
+                # None: 새 리비전 배포가 목록에서 사라졌다 = 롤백이 끝났다
+                break
+                ;;
+            esac
+            echo "진행 중 ($STATE) ..."
+            sleep 15
+          done
+          echo "::error::배포 실패 (상태: $STATE). 새 버전이 헬스체크를 통과하지 못해 ECS 가 이전 버전으로 되돌렸을 수 있다. 서비스 이벤트와 로그를 확인한다."
+          exit 1
