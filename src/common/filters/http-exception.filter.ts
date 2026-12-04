@@ -1,5 +1,16 @@
 import { ExceptionFilter, Catch, ArgumentsHost, HttpException, HttpStatus, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { Response, Request } from 'express';
+import {
+  describeUser,
+  errorCauses,
+  errorFrames,
+  errorHeadline,
+  formatLogEntry,
+  formatStackFrames,
+  maskSensitiveData,
+} from '../utils/log-format.util';
+import type { LogUser } from '../utils/log-format.util';
 
 // 표준 에러 응답 포맷
 interface ErrorResponse {
@@ -12,13 +23,19 @@ interface ErrorResponse {
 // Request 확장 타입
 interface RequestWithMeta extends Request {
   requestId?: string;
-  user?: { id: number | string };
+  user?: LogUser;
 }
 
 // 전역 HTTP 예외 필터
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(HttpExceptionFilter.name);
+  // 개발은 항목마다 줄을 나누고, 운영(CloudWatch)은 한 줄로 남긴다
+  private readonly multiline: boolean;
+
+  constructor(private readonly configService: ConfigService) {
+    this.multiline = this.configService.get('nodeEnv') !== 'production';
+  }
 
   catch(exception: unknown, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
@@ -31,7 +48,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const code = this.getErrorCode(statusCode, exception);
 
     // 에러 로깅
-    const errorLog = this.formatErrorLog(request, statusCode, message, exception);
+    const errorLog = this.formatErrorLog(request, statusCode, message, code, exception);
 
     if (statusCode >= 500) {
       this.logger.error(errorLog);
@@ -48,60 +65,38 @@ export class HttpExceptionFilter implements ExceptionFilter {
     response.status(statusCode).json(errorResponse);
   }
 
-  // 에러 로그 포맷
-  private formatErrorLog(request: RequestWithMeta, statusCode: number, message: string, exception: unknown): string {
+  // 에러 로그 포맷 — 응답 문구와 별개로, 원인을 찾는 데 필요한 것을 다 남긴다
+  private formatErrorLog(request: RequestWithMeta, statusCode: number, message: string, code: string, exception: unknown): string {
     const { method, url, body, user, requestId } = request;
-    const userId = user?.id || 'anonymous';
 
-    const lines: string[] = [`[${method}] ${url} - ${statusCode}: ${message}`];
+    const head = `[${method}] ${url} - ${statusCode}: ${message}`;
+    const details: string[] = [`Code: ${code}`];
 
     if (requestId) {
-      lines.push(`  └─ Request ID: ${requestId}`);
+      details.push(`Request ID: ${requestId}`);
     }
-    lines.push(`  └─ User: ${userId}`);
+    details.push(`User: ${describeUser(user)}`);
 
-    // 요청 Body (민감정보 제외)
-    if (body && Object.keys(body).length > 0) {
-      const safeBody = this.sanitizeBody(body);
-      lines.push(`  └─ Body: ${JSON.stringify(safeBody)}`);
+    // 요청 Body (민감정보는 안쪽 객체까지 ***)
+    if (body && typeof body === 'object' && Object.keys(body).length > 0) {
+      details.push(`Body: ${JSON.stringify(maskSensitiveData(body))}`);
     }
 
-    // 스택 트레이스 (src/ 경로만 필터링)
-    if (exception instanceof Error && exception.stack) {
-      const relevantStack = this.filterStack(exception.stack);
-      if (relevantStack) {
-        lines.push(`  └─ Stack:\n${relevantStack}`);
+    // 예상 못 한 오류 — 화면에는 「서버 내부 오류」만 나가므로 실제 오류 이름 · 문장 · 원인 사슬을 로그에 남긴다
+    if (!(exception instanceof HttpException)) {
+      details.push(`Error: ${errorHeadline(exception)}`);
+      for (const cause of errorCauses(exception)) {
+        details.push(`Cause: ${cause}`);
       }
     }
 
-    return lines.join('\n');
-  }
-
-  // 스택 트레이스에서 프로젝트 코드만 필터링
-  private filterStack(stack: string): string {
-    const lines = stack.split('\n');
-    const filtered = lines
-      .filter((line) => {
-        return line.includes('/src/') || line.includes('/dist/');
-      })
-      .map((line) => `      ${line.trim()}`)
-      .slice(0, 5);
-
-    return filtered.length > 0 ? filtered.join('\n') : '';
-  }
-
-  // 민감정보 마스킹
-  private sanitizeBody(body: Record<string, unknown>): Record<string, unknown> {
-    const sensitiveKeys = ['password', 'token', 'refreshtoken', 'accesstoken', 'secret', 'authorization'];
-    const sanitized = { ...body };
-
-    for (const key of Object.keys(sanitized)) {
-      if (sensitiveKeys.some((s) => key.toLowerCase().includes(s))) {
-        sanitized[key] = '***';
-      }
+    // 스택 — 우리 코드 줄 우선, 없으면(라이브러리 안에서 난 오류) 원래 스택 앞부분
+    const frames = errorFrames(exception);
+    if (frames.length > 0) {
+      details.push(`Stack:${formatStackFrames(frames, this.multiline)}`);
     }
 
-    return sanitized;
+    return formatLogEntry(head, details, this.multiline);
   }
 
   private getErrorMessage(exception: unknown): string {

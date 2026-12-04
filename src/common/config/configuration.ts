@@ -22,10 +22,8 @@ export const validationSchema = Joi.object({
   JWT_REFRESH_EXPIRES_IN: Joi.string().default('30d'),
   JWT_REFRESH_TOKEN_RENEWAL_THRESHOLD: Joi.string().default('7d'),
 
-  // AWS S3
+  // AWS S3 — 자격증명은 SDK 기본 체인(ECS 태스크 역할 · AWS_PROFILE SSO · CI OIDC 역할 · AWS_ACCESS_KEY_ID 환경변수)이 찾는다
   AWS_REGION: Joi.string().optional(),
-  AWS_ACCESS_KEY_ID: Joi.string().optional(),
-  AWS_SECRET_ACCESS_KEY: Joi.string().optional(),
   AWS_S3_BUCKET: Joi.string().optional(),
 
   // Mail
@@ -69,8 +67,6 @@ export default () => ({
 
   aws: {
     region: process.env.AWS_REGION,
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
     s3Bucket: process.env.AWS_S3_BUCKET
   },
 

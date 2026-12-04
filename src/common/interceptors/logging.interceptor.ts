@@ -9,44 +9,10 @@ import { Observable } from 'rxjs';
 import { tap } from 'rxjs/operators';
 import { ConfigService } from '@nestjs/config';
 import { v4 as uuidv4 } from 'uuid';
-
-// 민감 필드 목록
-const SENSITIVE_FIELDS = [
-  'password',
-  'token',
-  'refreshtoken',
-  'accesstoken',
-  'secret',
-  'authorization',
-  'cardnumber',
-  'cvv',
-  'ssn',
-];
+import { describeUser, formatLogEntry, maskSensitiveData } from '../utils/log-format.util';
 
 // 로깅 제외 경로
 const EXCLUDED_PATHS = ['/health', '/ping', '/favicon.ico'];
-
-// 민감 데이터 마스킹
-function maskSensitiveData(obj: unknown): unknown {
-  if (!obj || typeof obj !== 'object') return obj;
-
-  if (Array.isArray(obj)) {
-    return obj.map((item) => maskSensitiveData(item));
-  }
-
-  const masked: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(obj)) {
-    const lowerKey = key.toLowerCase();
-    if (SENSITIVE_FIELDS.some((field) => lowerKey.includes(field))) {
-      masked[key] = '***';
-    } else if (typeof value === 'object' && value !== null) {
-      masked[key] = maskSensitiveData(value);
-    } else {
-      masked[key] = value;
-    }
-  }
-  return masked;
-}
 
 // 바이너리 응답 판별 — Buffer · StreamableFile · 스트림
 function isBinaryBody(body: unknown): boolean {
@@ -91,7 +57,7 @@ export class LoggingInterceptor implements NestInterceptor {
     const requestId = (headers['x-request-id'] as string) || uuidv4();
     request.requestId = requestId;
 
-    const userId = request.user?.id || 'anonymous';
+    const userId = describeUser(request.user);
     const startTime = Date.now();
 
     // multipart/form-data 체크 (파일 업로드)
@@ -157,29 +123,25 @@ export class LoggingInterceptor implements NestInterceptor {
       responseBody,
     } = params;
 
-    // 기본 로그 라인
-    const lines: string[] = [
-      `${method} ${url} ${statusCode} - ${duration}ms`,
-      `  └─ ID: ${requestId}`,
-      `  └─ IP: ${ip}`,
-      `  └─ User: ${userId}`,
-    ];
+    // 기본 로그 — 개발은 항목마다 줄을 나누고, 운영(CloudWatch)은 한 줄로 남긴다
+    const head = `${method} ${url} ${statusCode} - ${duration}ms`;
+    const lines: string[] = [`ID: ${requestId}`, `IP: ${ip}`, `User: ${userId}`];
 
     // Development: 상세 로그
     if (this.isDev) {
       // Request Body
       if (body && typeof body === 'object' && Object.keys(body).length > 0) {
         const maskedBody = maskSensitiveData(body);
-        lines.push(`  └─ Body: ${JSON.stringify(maskedBody)}`);
+        lines.push(`Body: ${JSON.stringify(maskedBody)}`);
       }
       if (fileCount > 0) {
-        lines.push(`  └─ Files: ${fileCount}개`);
+        lines.push(`Files: ${fileCount}개`);
       }
 
       // Response Body (개발 환경만)
       if (isBinaryBody(responseBody)) {
         // 엑셀·이미지 같은 바이너리는 크기만 남긴다 (JSON 으로 펼치면 로그가 터진다)
-        lines.push(`  └─ Response: (binary ${binarySize(responseBody)})`);
+        lines.push(`Response: (binary ${binarySize(responseBody)})`);
       } else if (responseBody !== undefined && responseBody !== null) {
         const maskedResponse = maskSensitiveData(responseBody);
         const responseStr = JSON.stringify(maskedResponse);
@@ -188,10 +150,10 @@ export class LoggingInterceptor implements NestInterceptor {
           responseStr.length > 500
             ? responseStr.substring(0, 500) + '...[truncated]'
             : responseStr;
-        lines.push(`  └─ Response: ${truncated}`);
+        lines.push(`Response: ${truncated}`);
       }
     }
 
-    this.logger.log(lines.join('\n'));
+    this.logger.log(formatLogEntry(head, lines, this.isDev));
   }
 }
