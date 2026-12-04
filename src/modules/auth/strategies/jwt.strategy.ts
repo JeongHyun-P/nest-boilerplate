@@ -1,8 +1,9 @@
-import { Injectable, UnauthorizedException, HttpStatus } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { Role } from '../../../common/constants/role.enum';
+import { AuthUser } from '../../../common/types/auth-user';
 import { CustomException, ErrorCode } from '../../../common/exceptions/custom.exception';
 
 // JWT 페이로드 타입
@@ -31,7 +32,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   // 토큰 검증 후 유저 정보 반환
-  async validate(payload: JwtPayload) {
+  validate(payload: JwtPayload): AuthUser {
     if (!payload.sub || !payload.role) {
       throw new CustomException(ErrorCode.INVALID_TOKEN);
     }

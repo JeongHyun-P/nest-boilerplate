@@ -1,7 +1,7 @@
 import { Injectable, ExecutionContext, HttpStatus } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
-import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
+import { IS_OPTIONAL_AUTH_KEY, IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { CustomException, ErrorCode } from '../exceptions/custom.exception';
 
 // JWT 인증 가드
@@ -19,6 +19,12 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     ]);
 
     if (isPublic) {
+      return true;
+    }
+
+    // 선택 인증 — 토큰을 안 보냈으면 비회원으로 통과, 보냈으면 아래에서 검증한다
+    const optional = this.reflector.getAllAndOverride<boolean>(IS_OPTIONAL_AUTH_KEY, [context.getHandler(), context.getClass()]);
+    if (optional && !context.switchToHttp().getRequest<{ headers: Record<string, string | undefined> }>().headers.authorization) {
       return true;
     }
 

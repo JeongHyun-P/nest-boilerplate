@@ -24,8 +24,11 @@ export class FileController {
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
-      type: 'object'
-    }
+      type: 'object',
+      properties: {
+        attachment: { type: 'array', items: { type: 'string', format: 'binary' }, description: '첨부파일 — 여러 개(최대 10개, 개당 5MB)' },
+      },
+    },
   })
   @ApiOkArrayResponseDto(FileUploadResponseDto)
   async uploadFiles(@UploadedFiles() files: Express.Multer.File[]): Promise<FileUploadResponseDto[]> {

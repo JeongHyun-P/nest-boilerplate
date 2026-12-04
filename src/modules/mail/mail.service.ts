@@ -8,6 +8,14 @@ import { MailHistory } from './entities/mail-history.entity';
 import { MailStatus } from './constants/mail-status.enum';
 
 // 메일 서비스
+export interface MailAttachment {
+  filename: string;
+  content: Buffer;
+  contentType?: string;
+  // 본문에 심는 이미지(인라인 첨부) — 본문의 <img src="cid:…"> 가 이 값을 가리킨다
+  cid?: string;
+}
+
 @Injectable()
 export class MailService {
   private readonly logger = new Logger(MailService.name);
@@ -66,6 +74,26 @@ export class MailService {
       const errorMessage = this.getErrorMessage(error);
       await this.saveHistory(to, subject, html, MailStatus.RETRY, errorMessage);
       this.logger.warn(`메일 발송 실패, 재시도 대기: ${to} - ${errorMessage}`);
+      return false;
+    }
+  }
+
+  // 첨부 메일 즉시 발송 — 첨부는 내역에 남지 않아 재시도 대상으로 두지 않는다. 실패는 실패로 기록하고 false
+  async sendWithAttachments(to: string, subject: string, html: string, attachments: MailAttachment[]): Promise<boolean> {
+    if (!this.transporter) {
+      this.logger.warn('메일 발송 스킵 (SMTP 미설정)');
+      return false;
+    }
+
+    try {
+      await this.transporter.sendMail({ from: this.from, to, subject, html, attachments });
+      await this.saveHistory(to, subject, html, MailStatus.SUCCESS);
+      this.logger.log(`메일 발송 성공: ${to}`);
+      return true;
+    } catch (error) {
+      const errorMessage = this.getErrorMessage(error);
+      await this.saveHistory(to, subject, html, MailStatus.FAILED, errorMessage);
+      this.logger.warn(`첨부 메일 발송 실패: ${to} - ${errorMessage}`);
       return false;
     }
   }

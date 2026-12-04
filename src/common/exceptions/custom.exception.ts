@@ -130,13 +130,18 @@ export const ErrorCode = {
   },
 } as const;
 
-// 커스텀 예외 클래스
+/**
+ * 커스텀 예외 클래스.
+ *
+ * message 를 넘기면 레지스트리의 기본 문구 대신 그 문장을 내보낸다 — 건수·이름이 들어가는 안내
+ * ("파일 하나는 50MB까지 올릴 수 있습니다.") 용. 코드와 상태는 레지스트리 값을 그대로 쓴다.
+ */
 export class CustomException extends HttpException {
-  constructor(errorCode: ErrorCodeType) {
+  constructor(errorCode: ErrorCodeType, message?: string) {
     super(
       {
         code: errorCode.code,
-        message: errorCode.message,
+        message: message ?? errorCode.message,
       },
       errorCode.statusCode,
     );

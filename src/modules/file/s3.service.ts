@@ -1,12 +1,13 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { S3Client, PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, DeleteObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { v4 as uuidv4 } from 'uuid';
 import * as path from 'path';
 import * as https from 'https';
 import { FileUploadResponseDto } from './dto/file.response.dto';
 import { CustomException, ErrorCode } from '../../common/exceptions/custom.exception';
+import { decodeUploadFilename } from '../../common/utils/upload-filename.util';
 
 // S3 서비스 — 자격증명은 SDK 기본 체인에 맡긴다(ECS 태스크 역할 · AWS_PROFILE SSO · CI OIDC 역할 · 환경변수 키). 코드는 환경을 구분하지 않는다
 @Injectable()
@@ -58,7 +59,9 @@ export class S3Service implements OnModuleInit {
     }
 
     try {
-      const ext = path.extname(file.originalname);
+      // multipart 로 온 파일명은 latin1 로 읽혀 한글이 깨진 상태다 — 저장 전에 되돌린다
+      const originalName = decodeUploadFilename(file.originalname);
+      const ext = path.extname(originalName);
       const key = `${folder}/${uuidv4()}${ext}`;
 
       await this.s3Client.send(
@@ -72,7 +75,7 @@ export class S3Service implements OnModuleInit {
 
       return {
         key,
-        originalName: file.originalname,
+        originalName,
         size: file.size,
         contentType: file.mimetype
       };
@@ -85,6 +88,25 @@ export class S3Service implements OnModuleInit {
       }
 
       throw new CustomException(ErrorCode.EXTERNAL_S3_UPLOAD_FAILED);
+    }
+  }
+
+  // 파일 내려받기 — 첨부 문서 다운로드. 버퍼로 읽어 StreamableFile 로 흘려보낸다
+  async download(key: string): Promise<{ body: Buffer; contentType: string | null }> {
+    if (!this.s3Client) {
+      throw new CustomException(ErrorCode.FILE_NOT_FOUND);
+    }
+    try {
+      const res = await this.s3Client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+      const bytes = await res.Body?.transformToByteArray();
+      if (!bytes) {
+        throw new CustomException(ErrorCode.FILE_NOT_FOUND);
+      }
+      return { body: Buffer.from(bytes), contentType: res.ContentType ?? null };
+    } catch (error) {
+      if (error instanceof CustomException) throw error;
+      this.logger.error('S3 다운로드 실패', error);
+      throw new CustomException(ErrorCode.FILE_NOT_FOUND);
     }
   }
 

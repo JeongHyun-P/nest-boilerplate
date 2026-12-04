@@ -10,7 +10,7 @@ import {
   formatStackFrames,
   maskSensitiveData,
 } from '../utils/log-format.util';
-import type { LogUser } from '../utils/log-format.util';
+import type { AuthUser } from '../types/auth-user';
 
 // 표준 에러 응답 포맷
 interface ErrorResponse {
@@ -23,7 +23,7 @@ interface ErrorResponse {
 // Request 확장 타입
 interface RequestWithMeta extends Request {
   requestId?: string;
-  user?: LogUser;
+  user?: AuthUser;
 }
 
 // 전역 HTTP 예외 필터

@@ -2,7 +2,7 @@ import { Injectable, HttpStatus } from '@nestjs/common';
 import { S3Service } from './s3.service';
 import { FileUploadResponseDto } from './dto/file.response.dto';
 import { CustomException, ErrorCode } from '../../common/exceptions/custom.exception';
-import { ALLOWED_IMAGE_TYPES, MAX_FILE_SIZE, FileUploadKey, FILE_FOLDER_MAP, DEFAULT_UPLOAD_FOLDER } from './constants/file.constants';
+import { ALLOWED_IMAGE_TYPES, MAX_FILE_SIZE, MAX_DOCUMENT_SIZE, MAX_DOCUMENT_SIZE_LABEL, FileUploadKey, FILE_FOLDER_MAP, DEFAULT_UPLOAD_FOLDER } from './constants/file.constants';
 
 // 파일 서비스
 @Injectable()
@@ -36,10 +36,26 @@ export class FileService {
     return this.s3Service.upload(file, folder);
   }
 
+  // 문서 업로드 (내부용) — pdf · xlsx · pptx · hwp · zip · 이미지 등 형식 제한 없이 50MB 까지
+  async uploadDocument(file: Express.Multer.File, folder: string): Promise<FileUploadResponseDto> {
+    if (!file) {
+      throw new CustomException(ErrorCode.FILE_NOT_FOUND);
+    }
+    if (file.size > MAX_DOCUMENT_SIZE) {
+      throw new CustomException(ErrorCode.FILE_TOO_LARGE, `파일 크기가 초과되었습니다. 파일 하나는 ${MAX_DOCUMENT_SIZE_LABEL}까지 올릴 수 있습니다.`);
+    }
+    return this.s3Service.upload(file, folder);
+  }
+
   // 이미지 업로드 (내부용)
   async uploadImage(file: Express.Multer.File, folder: string): Promise<FileUploadResponseDto> {
     this.validateImageFile(file);
     return this.s3Service.upload(file, folder);
+  }
+
+  // 파일 내려받기
+  async downloadFile(key: string): Promise<{ body: Buffer; contentType: string | null }> {
+    return this.s3Service.download(key);
   }
 
   // 파일 삭제

@@ -1,9 +1,4 @@
-// 로그에 찍는 요청 주체 — JwtStrategy.validate 가 request.user 에 담는 값
-export interface LogUser {
-  id?: number | string;
-  email?: string;
-  role?: string;
-}
+import type { AuthUser } from '../types/auth-user';
 
 /**
  * 요청 · 에러 로그 한 건을 만든다 — 첫 줄 + 상세 항목.
@@ -25,7 +20,7 @@ export function formatStackFrames(frames: string[], multiline: boolean): string 
 }
 
 // 요청 주체 — 이메일 (역할 #id). 인증 전(로그인 · 공개 API · 401)은 anonymous
-export function describeUser(user: LogUser | undefined): string {
+export function describeUser(user: Partial<AuthUser> | undefined): string {
   if (!user?.id) return 'anonymous';
   return `${user.email ?? '-'} (${user.role ?? '-'} #${user.id})`;
 }
